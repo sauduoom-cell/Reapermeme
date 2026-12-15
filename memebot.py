@@ -92,6 +92,9 @@ class Cfg:
     MAX_WALLETS = int(env_f("MAX_WALLETS", 25))
     APPROVE_POINTS = env_f("APPROVE_POINTS", 5)
 
+    # تقرير السكان الدوري على تلقرام (بالدقايق). 0 = مطفي
+    SCAN_REPORT_MIN = env_f("SCAN_REPORT_MIN", 10)
+
 
 DEX = "https://api.dexscreener.com"
 GT = "https://api.geckoterminal.com/api/v2"
@@ -110,6 +113,21 @@ STABLES = {
 BASE_AGENTS = ["scanner", "pipeline"]
 X_AGENTS = ["x:elonmusk", "x:realDonaldTrump", "scout:ca", "scout:narrative"]
 PRIORITY = {"scanner": 0, "pipeline": 2}  # الباقي = 1
+
+STATIC_KEYS = {"no_price", "no_age", "too_young", "too_old", "low_liq", "no_mcap", "liq_pct", "no_social_link"}
+ENTRY_KEYS = {"buys5m", "ratio", "rise_low", "rise_high"}
+REASON_AR = {
+    "too_young": "صغيرة جداً", "too_old": "قديمة", "low_liq": "سيولة قليلة",
+    "liq_pct": "سيولة/قيمة سوقية ضعيفة", "no_social_link": "بدون رابط سوشال",
+    "no_price": "بدون سعر", "no_age": "بدون عمر", "no_mcap": "بدون قيمة سوقية",
+    "buys5m": "شراء قليل", "ratio": "نسبة شراء/بيع ضعيفة", "rise_low": "صعود ضعيف",
+    "rise_high": "صعدت كثير (متأخر)", "risk:max_open": "وصلنا الحد الأقصى للصفقات",
+    "risk:holding": "ماسكها أصلاً", "risk:recent": "دخلتها قريب",
+    "risk:daily_loss": "حد الخسارة اليومي", "risk:agent_dead": "الايجنت ميت",
+    "rug:unavailable": "RugCheck ما رد", "rug:rugged": "rugged",
+    "rug:mint_authority": "mint authority مفتوحة", "rug:freeze_authority": "freeze authority مفتوحة",
+    "rug:danger": "خطر danger",
+}
 
 CSV_FIELDS = ["time", "type", "agent", "coin", "mint", "price",
               "liquidity", "mcap", "reason", "pnl_usd"]
@@ -289,6 +307,13 @@ class Bot:
         self.dex_ok = False
         self.last_entry_ts = time.time()
         self.counters = {"pools": 0, "early": 0, "hunted": 0, "analyzed": 0}
+        self.skip_counts = {}
+        self.scan_checked = set()
+        self.period_seen = set()
+        self.seen_ok = {"safety": set(), "entry": set(), "risk": set(), "rug": set()}
+        self.near = {}
+        self.hunt_notes = []
+        self.n = {}
         self.ensure_agents()
 
     # ---------- حالة وسجل ----------
@@ -332,8 +357,18 @@ class Bot:
             w.writerow([iso(time.time()), typ, agent, coin, mint, f"{price:.10g}",
                         f"{liq:.0f}", f"{mcap:.0f}", reason, f"{pnl:.4f}"])
 
+    def bump(self, k, v=1):
+        self.n[k] = self.n.get(k, 0) + v
+
     def skip(self, i, reason, agent=""):
-        key = (i["mint"], reason.split("(")[0])
+        rk = reason.split("(")[0]
+        pk = (i["mint"], rk)
+        if pk not in self.period_seen:  # نعد كل عملة مرة وحدة لكل سبب في الفترة
+            self.period_seen.add(pk)
+            self.skip_counts[rk] = self.skip_counts.get(rk, 0) + 1
+            if rk in ENTRY_KEYS:
+                self.near[i["mint"]] = (i["sym"], reason)
+        key = (i["mint"], rk)
         if key in self.skip_seen:
             return
         self.skip_seen.add(key)
@@ -535,6 +570,7 @@ class Bot:
             oldest = min(W, key=lambda m: W[m]["added"])
             del W[oldest]
         W[mint] = {"agent": agent, "sym": sym, "hint": hint, "added": time.time(), "wallet": wallet}
+        self.bump("added:" + agent)
         return True
 
     def touch_pool_price(self, mint, price):
@@ -562,6 +598,7 @@ class Bot:
                     del W[mint]
                 continue
             i = pair_info(pair)
+            self.scan_checked.add(mint)
             self.touch_pool_price(mint, i["price"])
             if i["age"] is not None and i["age"] > Cfg.AGE_MAX_MIN:
                 self.skip(i, f"too_old({i['age']:.0f}m)", w["agent"])
@@ -571,22 +608,26 @@ class Bot:
             if not ok:
                 self.skip(i, reason, w["agent"])
                 continue
+            self.seen_ok["safety"].add(mint)
             ok, reason = self.check_entry(i)
             if not ok:
                 self.skip(i, reason, w["agent"])
                 continue
+            self.seen_ok["entry"].add(mint)
             ok, reason = self.risk_gate(w["agent"], mint)
             if not ok:
                 self.skip(i, reason, w["agent"])
                 if reason in ("risk:agent_dead", "risk:holding", "risk:recent"):
                     del W[mint]
                 continue
+            self.seen_ok["risk"].add(mint)
             ok, reason = self.check_rugcheck(mint)  # آخر خطوة عشان نوفر الطلبات
             if not ok:
                 self.skip(i, reason, w["agent"])
                 if reason != "rug:unavailable":
                     del W[mint]
                 continue
+            self.seen_ok["rug"].add(mint)
             self.open_position(mint, i, w)
             del W[mint]
 
@@ -604,6 +645,7 @@ class Bot:
         self.state["positions"].append(pos)
         self.state["entered"][mint] = time.time()
         self.last_entry_ts = time.time()
+        self.bump("entries")
         self.rec("ENTRY", w["agent"], i["sym"], mint, price, i["liq"], i["mcap"],
                  f"{w.get('hint', '')} slip={Cfg.SLIPPAGE:.0%} fee={Cfg.FEE:.0%}")
         self.notify(f"🟢 دخول (محاكاة) {i['sym']}\nالايجنت: {w['agent']}"
@@ -627,6 +669,8 @@ class Bot:
         pos["realized"] += pnl
         self.credit(pos["agent"], pnl)
         self.rec(typ, pos["agent"], pos["sym"], pos["mint"], price, 0, 0, reason, pnl)
+        if typ == "TP1":
+            self.bump("tp1")
         return pnl
 
     def finalize(self, pos):
@@ -643,8 +687,11 @@ class Bot:
             f["pnl"] += pos["realized"]
             if f["trades"] >= 2 and f["pnl"] < 0 and w in self.state["approved"]:
                 del self.state["approved"][w]
+                self.bump("gov_revoked")
                 self.notify(f"👑 الحاكم سحب الموافقة عن المحفظة {short(w)} "
                             f"(خسّرتنا ${f['pnl']:.2f} في {f['trades']} صفقات)")
+        self.bump("exits")
+        self.bump("wins" if pos["realized"] > 0 else "losses")
         icon = "✅" if pos["realized"] > 0 else "🔴"
         self.notify(f"{icon} خروج {pos['sym']} ({pos['agent']})\nالنتيجة: ${pos['realized']:+.2f}")
 
@@ -715,6 +762,7 @@ class Bot:
                            "early": [], "early_done": False, "early_partial": False,
                            "trades_ts": 0, "wm": 0, "wm_tx": [], "hunted": False}
             self.counters["pools"] += 1
+            self.bump("pools")
         else:
             if price > 0:
                 p["last_price"] = price
@@ -797,6 +845,8 @@ class Bot:
             for e in early:
                 self.touch_wallet(e["wallet"])
             self.counters["early"] += len(early)
+            self.bump("early_pools")
+            self.bump("early_wallets", len(early))
         wm, wm_tx = p["wm"], set(p["wm_tx"])
         new = [t for t in trades if t["ts"] > wm or (t["ts"] == wm and t["tx"] not in wm_tx)]
         for t in new:
@@ -848,6 +898,8 @@ class Bot:
             self.state["hunter_reports"].append({"pool": pool, "mint": p["mint"], "sym": p["sym"],
                                                  "mult": mult, "first3": first3, "cands": cands, "ts": now})
             self.counters["hunted"] += 1
+            self.bump("hunted")
+            self.hunt_notes.append(f"{p['sym']} x{mult:.1f}")
             self.enqueue_gt(f"hunt:{pool}", lambda pl=pool: self.job_trades(pl))
             sold3 = sum(1 for w in first3
                         if (self.state["wallets"].get(w, {}).get("coins", {}).get(p["mint"], {}).get("sell_usd", 0) > 0))
@@ -898,6 +950,7 @@ class Bot:
             res = self.analyze_wallet(w)
             if res:
                 self.counters["analyzed"] += 1
+                self.bump("analyzed")
                 self.governor_decide(w, res)
 
     # ---------- الحاكم ----------
@@ -913,12 +966,14 @@ class Bot:
                 return "full"
             S["approved"][w] = {"points": points, "avg": res["avg"], "since": time.time()}
             S["rejected"].pop(w, None)
+            self.bump("gov_approved")
             self.rec("WALLET", "pipeline", "", w, 0, 0, 0, f"approved points={points} avg=x{res['avg']:.1f}")
             self.notify(f"👑 الحاكم وافق على محفظة {short(w)}\nنقاط {points:.0f} | رابحة {res['wins']} عملات | "
                         f"متوسط x{res['avg']:.1f}")
             return "approved"
         if w in S["approved"] and points < 2:
             del S["approved"][w]
+            self.bump("gov_revoked")
             self.notify(f"👑 الحاكم سحب الموافقة عن {short(w)} (نقاطها نزلت)")
             return "revoked"
         if w not in S["approved"]:
@@ -1072,6 +1127,72 @@ class Bot:
             for k in c:
                 c[k] = 0
 
+    def _fmt_reasons(self, pred, top=4):
+        items = sorted(((k, n) for k, n in self.skip_counts.items() if pred(k)), key=lambda kv: -kv[1])[:top]
+        return " | ".join(f"{REASON_AR.get(k, k)} {n}" for k, n in items)
+
+    def task_scan_report(self):
+        n, A, now = self.n.get, self.state["agents"], time.time()
+        mins = Cfg.SCAN_REPORT_MIN
+        ok = self.seen_ok
+        L = [f"🔎 تقرير السرب — آخر {mins:g} دقيقة", ""]
+
+        L.append(f"🛰 Scanner: لقيت {n('pools', 0)} عملة جديدة وحطيت {n('added:scanner', 0)} منها بالمراقبة. "
+                 f"المراقبة الآن {len(self.state['watch'])} عملة.")
+
+        rs = self._fmt_reasons(lambda k: k in STATIC_KEYS)
+        rg = self._fmt_reasons(lambda k: k.startswith("rug:"))
+        L.append(f"🛡 Safety: فحصت {len(self.scan_checked)} عملة، مرّ {len(ok['safety'])}."
+                 + (f" رفضت: {rs}." if rs else ""))
+        L.append(f"   RugCheck: مرّ {len(ok['rug'])}." + (f" رفضت: {rg}." if rg else ""))
+
+        re_ = self._fmt_reasons(lambda k: k in ENTRY_KEYS)
+        near = list(self.near.values())[-3:]
+        L.append(f"🎯 Entry: من {len(ok['safety'])} اللي مرّت الأمان، {len(ok['entry'])} قبلتها للدخول."
+                 + (f" رفضت: {re_}." if re_ else ""))
+        if near:
+            L.append("   أقرب وحدة فاتتني: " + "، ".join(f"{s_} ({REASON_AR.get(r.split('(')[0], r)})" for s_, r in near))
+
+        rr = self._fmt_reasons(lambda k: k.startswith("risk:"))
+        L.append(f"⚖️ Risk: سمحت لـ {len(ok['risk'])} عملة." + (f" منعت: {rr}." if rr else "")
+                 + f" مفتوح {len(self.state['positions'])}/{Cfg.MAX_OPEN}.")
+        L.append(f"   صفقات: فتحت {n('entries', 0)} | جنيت TP1 {n('tp1', 0)} | سكّرت {n('exits', 0)} "
+                 f"(ربحان {n('wins', 0)} / خسران {n('losses', 0)}) | ربح اليوم ${self.day()['pnl']:+.2f}")
+
+        pipe = A.get("pipeline", {}).get("alive", False)
+        if pipe:
+            L.append(f"🦅 الصقر: سجّلت المبكرين في {n('early_pools', 0)} عملة ({n('early_wallets', 0)} محفظة). "
+                     f"أتابع {len(self.state['wallets'])} محفظة.")
+            hn = "، ".join(self.hunt_notes[:5])
+            L.append(f"🏹 الصياد: صدت {n('hunted', 0)} عملة طلعت x{Cfg.HUNTER_MULT:g}+" + (f" ({hn})" if hn else "") + ".")
+            L.append(f"🧮 المحلل: حللت {n('analyzed', 0)} محفظة.")
+            L.append(f"👑 الحاكم: وافقت على {n('gov_approved', 0)} وسحبت {n('gov_revoked', 0)}. "
+                     f"المعتمدة الآن {len(self.state['approved'])}/{Cfg.MAX_WALLETS}.")
+            L.append(f"🔫 القناص: أضفت {n('added:pipeline', 0)} عملة اشترتها محافظ معتمدة.")
+        else:
+            L.append("🦅 السلسلة (الصقر→الصياد→المحلل→الحاكم→القناص): متوقفة ☠️ (pipeline ميت)")
+
+        if Cfg.X_BEARER:
+            xs = [f"{a}: {n('added:' + a, 0)}" for a in X_AGENTS if a in A]
+            L.append("🐦 ايجنتات X (عملات أضافوها): " + " | ".join(xs) + f" | صرفنا اليوم ${self.state['x']['spent']:.2f}")
+
+        rp = []
+        for name, a in A.items():
+            grace = (Cfg.PIPE_GRACE_HOURS if name == "pipeline" else Cfg.GRACE_HOURS) * 3600
+            left = max(0, grace - (now - a["window_start"])) / 3600
+            rp.append(f"{name} {'✅' if a['alive'] else '☠️'} ${a['window_pnl']:+.2f} (باقي {left:.0f}س)")
+        L.append("☠️ Reaper: " + " | ".join(rp))
+
+        self.notify("\n".join(L))
+        self.skip_counts.clear()
+        self.scan_checked.clear()
+        self.period_seen.clear()
+        for v in self.seen_ok.values():
+            v.clear()
+        self.near.clear()
+        self.hunt_notes.clear()
+        self.n.clear()
+
     def task_save(self):
         self.save()
 
@@ -1115,6 +1236,9 @@ class Bot:
             ["summary", 1800, now + 1800, self.task_summary],
             ["save", 60, now + 60, self.task_save],
         ]
+        if Cfg.SCAN_REPORT_MIN > 0:
+            iv = Cfg.SCAN_REPORT_MIN * 60
+            tasks.append(["scan_report", iv, now + min(iv, 120), self.task_scan_report])
         try:
             while time.time() < end and not self.stop:
                 t = time.time()
