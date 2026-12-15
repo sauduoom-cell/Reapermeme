@@ -1,0 +1,49 @@
+name: memebot
+
+on:
+  schedule:
+    - cron: "17 */6 * * *"
+  workflow_dispatch:
+    inputs:
+      seconds:
+        description: "Run seconds (300 = test)"
+        required: true
+        default: "300"
+
+permissions:
+  contents: write
+
+concurrency:
+  group: memebot
+  cancel-in-progress: false
+
+jobs:
+  run:
+    runs-on: ubuntu-latest
+    timeout-minutes: 355
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+          cache: pip
+      - run: pip install -r requirements.txt
+      - name: Run bot
+        env:
+          TG_TOKEN: ${{ secrets.TG_TOKEN }}
+          TG_CHAT: ${{ secrets.TG_CHAT }}
+          X_BEARER: ${{ secrets.X_BEARER }}
+          PAPER: "1"
+          RUN_SECONDS: ${{ github.event.inputs.seconds || '21000' }}
+        run: python memebot.py
+      - name: Save state
+        if: always()
+        run: |
+          git config user.name "memebot"
+          git config user.email "memebot@users.noreply.github.com"
+          git add state.json trades_log.csv || true
+          if ! git diff --cached --quiet; then
+            git commit -m "memebot: save state"
+            git pull --rebase --autostash || true
+            git push
+          fi
