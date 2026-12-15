@@ -323,7 +323,7 @@ class Bot:
         for n in names:
             self.state["agents"].setdefault(n, {
                 "alive": True, "born": now, "window_start": now,
-                "window_pnl": 0.0, "total_pnl": 0.0, "trades": 0, "wins": 0})
+                "window_pnl": 0.0, "window_trades": 0, "total_pnl": 0.0, "trades": 0, "wins": 0})
 
     def agent_alive(self, name):
         a = self.state["agents"].get(name)
@@ -420,7 +420,7 @@ class Bot:
             a = self.state["agents"].get(parts[1])
             if not a:
                 return "ما لقيت هذا الايجنت. الموجودين: " + ", ".join(self.state["agents"])
-            a.update({"alive": True, "window_start": time.time(), "window_pnl": 0.0})
+            a.update({"alive": True, "window_start": time.time(), "window_pnl": 0.0, "window_trades": 0})
             return f"✅ رجّعت الايجنت {parts[1]} بنافذة جديدة"
         return None
 
@@ -679,6 +679,7 @@ class Bot:
         a = self.state["agents"].get(pos["agent"])
         if a:
             a["trades"] += 1
+            a["window_trades"] = a.get("window_trades", 0) + 1
             a["wins"] += 1 if pos["realized"] > 0 else 0
         w = pos.get("wallet")
         if w:
@@ -989,9 +990,14 @@ class Bot:
             grace = (Cfg.PIPE_GRACE_HOURS if name == "pipeline" else Cfg.GRACE_HOURS) * 3600
             if now - a["window_start"] < grace:
                 continue
+            active = a.get("window_trades", 0) > 0 or any(p["agent"] == name for p in self.state["positions"])
             if a["window_pnl"] > 0:
                 self.notify(f"✅ عاش الايجنت {name}: ربح النافذة ${a['window_pnl']:+.2f} — نافذة جديدة")
-                a["window_start"], a["window_pnl"] = now, 0.0
+                a["window_start"], a["window_pnl"], a["window_trades"] = now, 0.0, 0
+            elif not active:
+                # ما دخل ولا صفقة = ما فيه دليل على فشله (الفلاتر صارمة)، نعطيه نافذة ثانية
+                self.notify(f"😴 الايجنت {name} ما دخل ولا صفقة في النافذة — ما أقتله، نافذة جديدة")
+                a["window_start"], a["window_pnl"], a["window_trades"] = now, 0.0, 0
             else:
                 a["alive"] = False
                 self.rec("DEATH", name, reason=f"window_pnl={a['window_pnl']:.2f}", pnl=a["window_pnl"])
