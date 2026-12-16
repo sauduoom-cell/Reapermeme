@@ -55,7 +55,7 @@ class Cfg:
     FEE = env_f("FEE", 0.01)  # 1%
 
     # فلتر الأمان (Safety)
-    MIN_LIQ_USD = env_f("MIN_LIQ_USD", 20000)
+    MIN_LIQ_USD = env_f("MIN_LIQ_USD", 15000)
     MIN_LIQ_PCT = env_f("MIN_LIQ_PCT", 0.08)  # السيولة >= 8% من القيمة السوقية
     AGE_MIN_MIN = env_f("AGE_MIN_MIN", 3)  # نتجنب أول دقايق
     AGE_MAX_MIN = env_f("AGE_MAX_MIN", 60)
