@@ -61,9 +61,9 @@ class Cfg:
     AGE_MAX_MIN = env_f("AGE_MAX_MIN", 60)
 
     # شروط الدخول (Entry)
-    MIN_BUYS_5M = env_f("MIN_BUYS_5M", 25)
-    BUY_SELL_RATIO = env_f("BUY_SELL_RATIO", 1.8)
-    RISE_MIN = env_f("RISE_MIN", 10)  # % خلال 5 دقايق
+    MIN_BUYS_5M = env_f("MIN_BUYS_5M", 15)
+    BUY_SELL_RATIO = env_f("BUY_SELL_RATIO", 1.5)
+    RISE_MIN = env_f("RISE_MIN", 7)  # % خلال 5 دقايق
     RISE_MAX = env_f("RISE_MAX", 120)
 
     # المخاطرة (Risk)
