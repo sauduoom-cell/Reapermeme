@@ -43,7 +43,12 @@ jobs:
           PAPER: "1"
           # الجلسة المجدولة 21000 ثانية (5 ساعات و50 دقيقة)
           RUN_SECONDS: ${{ github.event.inputs.seconds || '21000' }}
-        run: python memebot.py
+          # --- فلاتر مخففة عشان يدخل صفقات (القيم الأصلية بين قوسين) ---
+          MIN_LIQ_USD: "12000"      # (20000) أغلب العملات المرفوضة سيولتها تحت 20 ألف
+          MIN_BUYS_5M: "15"         # (25)
+          BUY_SELL_RATIO: "1.5"     # (1.8)
+          RISE_MIN: "7"             # (10)
+          # لو تبي ترجع للأصلي: احذف الأسطر الأربعة فوق
 
       - name: Save state
         if: always()
